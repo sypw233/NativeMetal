@@ -10056,7 +10056,7 @@ fn single_draw_load_store_prefers_sysmem(
     // StoreAction::Store, LoadAction::DontCare/Load) writes each pixel at most once.
     // Direct SYSMEM avoids N tile loops, the full-screen GMEM->DRAM resolve pass, and
     // CCU SYSMEM<->GMEM mode-switch flushes between post-processing & compute passes.
-    if chip_id == ADRENO750_CHIP_ID
+    if (chip_id == ADRENO750_CHIP_ID || chip_id == 0x4303_0b00)
         && draw_count == 1
         && tiles > 1
         && !has_fb_fetch_barrier
@@ -10141,6 +10141,13 @@ fn single_draw_load_store_prefers_sysmem(
                 && (pass_pixels <= 262_144 || (tiles == 1 && pass_pixels <= 393_216))
                 && draw_count >= 1
                 && draw_count <= 8
+            {
+                return true;
+            }
+            if chip_id == 0x4303_0b00
+                && pass_pixels <= 65_536
+                && draw_count >= 1
+                && draw_count <= 4
             {
                 return true;
             }
