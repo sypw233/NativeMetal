@@ -177,6 +177,7 @@ void fast_sync_origin_counts(uint64_t zero_out[static_cast<size_t>(NmBarrierOrig
 }
 
 IbWriter::IbWriter(IbLimits limits) : limits_(limits) {
+    batch_.chip_id = limits_.chip_id;
     (void)log_fast_sync_enabled();
     if (limits_.max_segments == 0 || limits_.max_segments > NM_MAX_IB_SEGMENTS_PER_SUBMIT) {
         limits_.max_segments = NM_MAX_IB_SEGMENTS_PER_SUBMIT;
@@ -195,6 +196,7 @@ void IbWriter::reset_scratch(uint32_t chip_id, uint32_t max_dwords) {
     present_only_ = false;
     limits_ = IbLimits{};
     limits_.chip_id = chip_id;
+    batch_.chip_id = chip_id;
     limits_.max_dwords_per_ib = max_dwords;
     limits_.max_bo_refs_per_ib = 0u;
     limits_.max_relocs_per_ib = 0u;
@@ -244,6 +246,7 @@ void IbWriter::reset_scratch(uint32_t chip_id, uint32_t max_dwords) {
 
 IbWriter::IbWriter(IbLimits limits, SegmentedBatch &&recycled, bool present_only)
     : limits_(limits), batch_(std::move(recycled)), present_only_(present_only) {
+    batch_.chip_id = limits_.chip_id;
     (void)log_fast_sync_enabled();
     if (limits_.max_segments == 0 || limits_.max_segments > NM_MAX_IB_SEGMENTS_PER_SUBMIT) {
         limits_.max_segments = NM_MAX_IB_SEGMENTS_PER_SUBMIT;
@@ -2656,7 +2659,7 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
             .depth_cache_size = CCU_CACHE_SIZE_FULL,
             .depth_offset = 0,
             .color_cache_size = CCU_CACHE_SIZE_FULL,
-            .color_offset = 0x180000u,
+            .color_offset = sysmem_color_ccu_offset(),
         );
         st = emit_reg32(ccu_sys);
         if (st != NM_EMIT_OK) return st;
@@ -2777,7 +2780,7 @@ NmEmitStatus IbWriter::emit_compute_pipeline_state(const PersistentComputeState 
     // Enforce exact hardware bitfield limits so Mesa pack helpers never overflow/assert (#179.5).
     if (state.shared_size_blocks > 31u || state.ntex > 255u || state.nsamp > 31u ||
         state.nuav > 127u || state.constlen_vec4s > 512u || state.full_regs > 63u ||
-        state.half_regs > 63u || state.branchstack > 63u) {
+        state.half_regs > 63u || state.branchstack > 64u) {
         return NM_EMIT_ERR_INVALID_ARGUMENT;
     }
     if (state.pvtmem_size_per_item != 0u || state.pvtmem_total_size != 0u || state.pvtmem_va != 0ULL) {

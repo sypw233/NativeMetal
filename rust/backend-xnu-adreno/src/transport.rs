@@ -800,6 +800,7 @@ pub struct MockXnuTransport {
     pub ubw0_unsupported: bool,
     /// Exact copy of the most recent `SET_METADATA` request accepted/seen for wire-format verification.
     pub last_metadata_request: Option<crate::abi::NativeAdrenoAbiMetadata>,
+    pub device_info_override: Option<NativeAdrenoAbiDeviceInfo>,
 }
 
 impl Default for MockXnuTransport {
@@ -868,6 +869,7 @@ impl Default for MockXnuTransport {
             ubwc_pair_no_resources_remaining: 0,
             ubw0_unsupported: false,
             last_metadata_request: None,
+            device_info_override: None,
         }
     }
 }
@@ -1013,7 +1015,7 @@ impl XnuAdrenoTransport for MockXnuTransport {
                 Ok(b.len())
             }
             method::GET_DEVICE_INFO => {
-                let info = NativeAdrenoAbiDeviceInfo {
+                let info = self.device_info_override.unwrap_or(NativeAdrenoAbiDeviceInfo {
                     chip_id: ADRENO740_CHIP_ID,
                     gmem_bytes: ADRENO740_GMEM_BYTES,
                     gmem_base: ADRENO740_GMEM_BASE,
@@ -1026,7 +1028,7 @@ impl XnuAdrenoTransport for MockXnuTransport {
                     ubwc_version: ADRENO740_UBWC_VERSION,
                     flags: device_flags::CLIENT_IOVA | device_flags::CACHED_COHERENT,
                     reserved: 0,
-                };
+                });
                 let b = as_bytes(&info);
                 output[..b.len()].copy_from_slice(b);
                 Ok(b.len())

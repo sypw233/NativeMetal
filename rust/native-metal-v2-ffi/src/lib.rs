@@ -7896,11 +7896,36 @@ pub extern "C" fn nm_v2_batch_has_write_to(
         {
             return 1;
         }
-        if p.has_write_matching(|tok| {
+        let mut same_root_candidates: Vec<NmResourceToken> = Vec::new();
+        let has_same_root = p.has_write_matching(|tok| {
             if !d.view_alias_filter.may_contain(tok.id) {
                 return false;
             }
-            m.get(&tok.id).copied().unwrap_or(tok.id) == target_root_id
+            if m.get(&tok.id).copied().unwrap_or(tok.id) == target_root_id {
+                same_root_candidates.push(tok);
+            }
+            false
+        });
+        let _ = has_same_root;
+        drop(m);
+        drop(p);
+        if same_root_candidates.is_empty() {
+            return 0;
+        }
+        // Refine same-root candidates by actual subrange aliasing (e.g. disjoint slices
+        // inside a shared 256 KiB small-buffer slab must not falsely stall each other).
+        let Ok(g) = d.inner.lock() else {
+            return 1;
+        };
+        let Some(target_tok) = g.registry.get_any_by_id(token_id).map(|r| r.descriptor.token) else {
+            return 1;
+        };
+        if same_root_candidates.into_iter().any(|tok| {
+            if g.registry.get_any(tok).is_some() {
+                g.registry.resources_alias(target_tok, tok)
+            } else {
+                true
+            }
         }) {
             1
         } else {
@@ -14798,6 +14823,134 @@ mod tests {
         assert_eq!(nm_v2_wait_fence(dev, fence, 1_000_000), NM_V2_OK);
         nm_v2_batch_destroy(batch);
         assert_eq!(nm_v2_resource_destroy(dev, id, g, k, f), NM_V2_OK);
+        nm_v2_device_destroy(dev);
+    }
+
+    #[test]
+    fn ffi_batch_has_write_to_respects_disjoint_slab_subranges() {
+        let mut dev: *mut NmV2Device = core::ptr::null_mut();
+        assert_eq!(nm_v2_device_create(0, &mut dev), NM_V2_OK);
+        let mut slab = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc(
+                dev,
+                ResourceKind::Buffer as u16,
+                256 * 1024,
+                4096,
+                PixelFormat::None as u16,
+                256 * 1024,
+                1,
+                256 * 1024,
+                0,
+                &mut slab,
+            ),
+            NM_V2_OK
+        );
+        let mut slice_a = NmV2ResourceInfo::default();
+        let mut slice_b = NmV2ResourceInfo::default();
+        let mut slice_overlap = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_create_view(
+                dev,
+                slab.token_id,
+                slab.token_generation,
+                slab.token_kind,
+                slab.token_flags,
+                ResourceKind::Buffer as u16,
+                0,
+                256,
+                PixelFormat::None as u16,
+                256,
+                1,
+                256,
+                &mut slice_a,
+            ),
+            NM_V2_OK
+        );
+        assert_eq!(
+            nm_v2_resource_create_view(
+                dev,
+                slab.token_id,
+                slab.token_generation,
+                slab.token_kind,
+                slab.token_flags,
+                ResourceKind::Buffer as u16,
+                512,
+                65536,
+                PixelFormat::None as u16,
+                65536,
+                1,
+                65536,
+                &mut slice_b,
+            ),
+            NM_V2_OK
+        );
+        assert_eq!(
+            nm_v2_resource_create_view(
+                dev,
+                slab.token_id,
+                slab.token_generation,
+                slab.token_kind,
+                slab.token_flags,
+                ResourceKind::Buffer as u16,
+                128,
+                256,
+                PixelFormat::None as u16,
+                256,
+                1,
+                256,
+                &mut slice_overlap,
+            ),
+            NM_V2_OK
+        );
+
+        let mut batch: *mut NmV2CommandBatch = core::ptr::null_mut();
+        assert_eq!(nm_v2_batch_create(dev, &mut batch), NM_V2_OK);
+        assert_eq!(
+            nm_v2_batch_write_timestamp(
+                batch,
+                slice_a.token_id,
+                slice_a.token_generation,
+                slice_a.token_kind,
+                slice_a.token_flags,
+                0,
+            ),
+            NM_V2_OK
+        );
+        assert_ne!(
+            nm_v2_batch_has_write_to(dev, batch, slice_a.token_id),
+            0,
+            "direct write to slice_a must be reported"
+        );
+        assert_ne!(
+            nm_v2_batch_has_write_to(dev, batch, slice_overlap.token_id),
+            0,
+            "overlapping slice must be reported as written"
+        );
+        assert_ne!(
+            nm_v2_batch_has_write_to(dev, batch, slab.token_id),
+            0,
+            "parent slab must be reported as written"
+        );
+        assert_eq!(
+            nm_v2_batch_has_write_to(dev, batch, slice_b.token_id),
+            0,
+            "disjoint sibling slice in the same small-buffer slab must NOT be flagged as written"
+        );
+
+        nm_v2_batch_destroy(batch);
+        for res in [&slice_overlap, &slice_b, &slice_a, &slab] {
+            assert_eq!(
+                nm_v2_resource_destroy(
+                    dev,
+                    res.token_id,
+                    res.token_generation,
+                    res.token_kind,
+                    res.token_flags
+                ),
+                NM_V2_OK
+            );
+        }
         nm_v2_device_destroy(dev);
     }
 

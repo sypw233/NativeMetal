@@ -207,6 +207,7 @@ private:
 };
 
 struct SegmentedBatch {
+    uint32_t chip_id = NM_ADRENO740_CHIP_ID;
     std::vector<uint32_t> words;
     std::vector<NmIbSegmentDesc> segments;
     std::vector<NmResourceToken> bo_refs;
@@ -700,6 +701,7 @@ public:
     [[nodiscard]] uint32_t sysmem_fast_gras_sc() const { return sysmem_fast_gras_sc_; }
     void invalidate_sysmem_fast_chain() { sysmem_fast_chain_ = false; }
     [[nodiscard]] uint32_t chip_id() const { return limits_.chip_id; }
+    [[nodiscard]] bool is_a732() const { return limits_.chip_id == NM_ADRENO732_CHIP_ID; }
     [[nodiscard]] bool is_a750() const { return limits_.chip_id == NM_ADRENO750_CHIP_ID; }
     void set_batch_allow_concurrent_bin(bool allow) { batch_allow_concurrent_bin_ = allow; }
     [[nodiscard]] bool concurrent_bin_active() const { return concurrent_bin_active_; }

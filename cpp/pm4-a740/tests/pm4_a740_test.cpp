@@ -19165,6 +19165,94 @@ int main(int argc, char **argv) {
         }
         std::printf("PASS: Persistent PSO disk cache PM4 SDS bit-for-bit relocation parity (sharded .nmpso + flat Seatbelt functions<u64>.data)\n");
     }
+    {
+        // Adreno 732 / 735 (0x43030b00, Mesa FD735, 1.5 MiB GMEM, 3 CCUs) profile verification.
+        assert(nm_adreno_gmem_color_ccu_offset(NM_ADRENO732_CHIP_ID) == 0x0017A000u);
+        assert(nm_adreno_gmem_color_ccu_offset(NM_ADRENO740_CHIP_ID) == 0x002F4000u);
+        assert(nm_adreno_gmem_color_ccu_offset(NM_ADRENO750_CHIP_ID) == 0x002AC000u);
+
+        nm::pm4::IbLimits lim732{};
+        lim732.chip_id = NM_ADRENO732_CHIP_ID;
+        nm::pm4::IbWriter w732(lim732);
+        assert(w732.is_a732() && !w732.is_a750());
+        assert(w732.sysmem_color_ccu_offset() == 0x000C0000u);
+        assert(w732.ensure_budget(1024, 0, 0, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
+        assert(w732.ensure_a740_3d_static_init() == NM_EMIT_OK);
+        nm::pm4::SegmentedBatch init_batch{};
+        assert(w732.finish(init_batch) == NM_EMIT_OK);
+        assert(init_batch.chip_id == NM_ADRENO732_CHIP_ID);
+
+        bool saw_uche_ways = false, saw_tpl1_eco1 = false, saw_pc_9e24 = false, saw_rb_eco = false;
+        const uint32_t reg_uche_ways = REG_A6XX_UCHE_CACHE_WAYS;
+        const uint32_t reg_tpl1_eco1 = REG_A6XX_TPL1_DBG_ECO_CNTL1;
+        const uint32_t reg_pc_9e24 = REG_A7XX_PC_UNKNOWN_9E24;
+        const uint32_t reg_rb_eco = REG_A6XX_RB_DBG_ECO_CNTL;
+        for (size_t i = 0; i < init_batch.words.size();) {
+            const uint32_t hdr = init_batch.words[i];
+            const uint32_t type = hdr >> 28u;
+            const uint32_t cnt = (type == 4u) ? (hdr & 0x7Fu) : (hdr & 0x7FFFu);
+            if (type == 4u && cnt >= 1u) {
+                const uint32_t reg = (hdr >> 8u) & 0x3FFFFu;
+                for (uint32_t k = 0; k < cnt && (i + 1u + k) < init_batch.words.size(); ++k) {
+                    const uint32_t r = reg + k;
+                    const uint32_t v = init_batch.words[i + 1u + k];
+                    if (r == reg_uche_ways) { assert(v == 0u); saw_uche_ways = true; }
+                    if (r == reg_tpl1_eco1) { assert(v == 0x00040724u); saw_tpl1_eco1 = true; }
+                    if (r == reg_pc_9e24) { assert(v == 0x01585600u); saw_pc_9e24 = true; }
+                    if (r == reg_rb_eco) { assert(v == 0x00000001u); saw_rb_eco = true; }
+                }
+            }
+            i += 1u + cnt;
+        }
+        assert(saw_uche_ways && saw_tpl1_eco1 && saw_pc_9e24 && saw_rb_eco);
+
+        // RD serialization records the A732/A735 chip_id (0x43030b00).
+        std::vector<uint8_t> rd732;
+        assert(nm::pm4::serialize_segmented_batch_to_rd(init_batch, 0x0000000108000000ULL, rd732) == NM_EMIT_OK);
+        assert(rd732.size() >= 16u);
+        uint32_t rd_type = 0, rd_size = 0;
+        uint64_t rd_chip = 0;
+        std::memcpy(&rd_type, rd732.data(), 4);
+        std::memcpy(&rd_size, rd732.data() + 4, 4);
+        std::memcpy(&rd_chip, rd732.data() + 8, 8);
+        assert(rd_type == 14u && rd_size == 8u && rd_chip == NM_ADRENO732_CHIP_ID);
+
+        // 1.5 MiB GMEM tile planner produces valid tile plan strictly within 0x17A000 bytes.
+        NmRenderPassBeginPayload rp732{};
+        rp732.render_width = 1220;
+        rp732.render_height = 2712;
+        rp732.sample_count = 1;
+        rp732.color_count = 1;
+        rp732.colors[0].va = 0x0000000102000000ULL;
+        rp732.colors[0].stride_bytes = 5120u; // 64B-aligned >= 1220 * 4
+        rp732.colors[0].size_bytes = static_cast<uint64_t>(rp732.colors[0].stride_bytes) * rp732.render_height;
+        rp732.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+        rp732.colors[0].layout = NM_LAYOUT_LINEAR;
+        rp732.colors[0].width = rp732.render_width;
+        rp732.colors[0].height = rp732.render_height;
+        rp732.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
+        rp732.colors[0].store_action = NM_STORE_ACTION_STORE;
+        NmA740GmemTilePlan plan732{};
+        assert(nm_a740_plan_gmem_tiles_mrt_for_chip(NM_ADRENO732_CHIP_ID, &rp732, nullptr, 0u, &plan732) == NM_EMIT_OK);
+        assert(plan732.total_tiles > 1u);
+        assert(static_cast<uint64_t>(plan732.bin_w) * plan732.bin_h * 4ULL <= NM_A732_GMEM_USABLE_BYTES);
+
+        // Compute pipeline accepts IR3 Gen7 max branchstack == 64 (7-bit SP_CS_CNTL_0 field).
+        nm::pm4::IbWriter wcs(lim732);
+        assert(wcs.ensure_budget(512, 0, 0, NM_IB_SEG_CONTAINS_COMPUTE) == NM_EMIT_OK);
+        nm::pm4::PersistentComputeState cs64{};
+        cs64.valid = true;
+        cs64.shader_va = 0x0000000100010000ULL;
+        cs64.instrlen = 4;
+        cs64.constlen_vec4s = 8;
+        cs64.full_regs = 8;
+        cs64.half_regs = 0;
+        cs64.branchstack = 64;
+        assert(wcs.emit_compute_pipeline_state(cs64) == NM_EMIT_OK);
+        cs64.branchstack = 65;
+        assert(wcs.emit_compute_pipeline_state(cs64) == NM_EMIT_ERR_INVALID_ARGUMENT);
+        std::printf("PASS: Adreno 732/735 (0x43030b00) static init, 1.5 MiB GMEM, CCU 0xC0000/0x17A000, RD chip_id, and branchstack=64\n");
+    }
     std::printf("PASS: pm4_a740_test (Compute/Blit/Sysmem3D/BindlessDesc/GMEM-L2/UBWC4-L3/MSAA4x-VP16-L5/L67/L8A/Phase5A-GmemFusion/P0-1-LinkageSysvals/Run3-BlendVtx/Run4-BR-Init-BGR10A2/Run5-Frame2/AuditV6-PassA/Run7-HighDrawPassSplit/Run8-Stencil8-D32S8-BFStencil/InProcessEmitParity/RG11B10ClearRNE/Run18-PrimRestart-GmemTileReset-DescSwiz/MesaFlushOrder/NM02-GmemIB2/NM04a-UnalignedPreload-SDS-NoReloc/FbFetchFsTexOrder-FusedSdsSeam/Packed16Formats/Rgb9e5Snorm16Clear/GmemScissorClip/BoRefIndex/PacketCapacity/BC1toBC7-BlockDescLayoutBlit/FsPrefetchAfterPipeBind/#164+#179+#199+#214+#225+#228+#237+#240+#546, ASan/UBSan clean)\n");
     return 0;
 }

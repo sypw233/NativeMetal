@@ -8201,7 +8201,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
                 cs.half_regs = static_cast<uint32_t>(cmd.inline_args[3]);
                 cs.branchstack = static_cast<uint32_t>(cmd.inline_args[4]);
                 if (cs.constlen_vec4s > 512u || cs.full_regs > 63u ||
-                    cs.half_regs > 63u || cs.branchstack > 63u) {
+                    cs.half_regs > 63u || cs.branchstack > 64u) {
                     return NM_EMIT_ERR_INVALID_ARGUMENT;
                 }
                 cs.shader_token = shader_desc.token;
@@ -11274,8 +11274,8 @@ NmEmitStatus serialize_segmented_batch_to_rd(const SegmentedBatch &batch,
     }
     rd_out.clear();
 
-    // RD_CHIP_ID = 14 (uint64_t 0x43050a01)
-    const uint64_t chip_id = NM_ADRENO740_CHIP_ID;
+    // RD_CHIP_ID = 14.
+    const uint64_t chip_id = batch.chip_id;
     append_rd_section(rd_out, 14, &chip_id, sizeof(chip_id));
 
     // RD_CMD = 2 (ASCII tag)

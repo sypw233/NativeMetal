@@ -19,7 +19,9 @@ use metal_plan::{GpuBackendPrimitives, ResourceAllocRequest};
 use native_metal_schema::{
     is_supported_adreno_chip, visibility_flags, BackendKind, CoherencyMode, NmFenceToken,
     NmGpuAddress, NmResourceDescriptor, NmResourceToken, NmVisibilityContract,
-    ADRENO740_PAGE_BYTES,
+    ADRENO732_CHIP_ID, ADRENO732_GMEM_BYTES, ADRENO740_GMEM_BASE, ADRENO740_HIGHEST_BANK_BIT,
+    ADRENO740_MACROTILE_MODE, ADRENO740_PAGE_BYTES, ADRENO740_UBWC_SWIZZLE,
+    ADRENO740_UBWC_VERSION,
 };
 
 use crate::abi::{
@@ -663,6 +665,20 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         transport.call_tunnel(method::GET_DEVICE_INFO, &[], as_bytes_mut(&mut dev_info))?;
         if !is_supported_adreno_chip(dev_info.chip_id) {
             return Err(XnuAdrenoError::UnsupportedChip(dev_info.chip_id));
+        }
+        // Adreno 732/735 (0x43030b00, Mesa FD735): validate 1.5 MiB GMEM & UBWC4 geometry.
+        // Accept both ubwc_swizzle=3 (SM7675/SM8635 NativeAdrenoProfile) and 6 (levels 2+3).
+        if dev_info.chip_id == ADRENO732_CHIP_ID
+            && (dev_info.gmem_bytes != ADRENO732_GMEM_BYTES
+                || dev_info.gmem_base != ADRENO740_GMEM_BASE
+                || dev_info.ubwc_version != ADRENO740_UBWC_VERSION
+                || (dev_info.ubwc_swizzle != 3 && dev_info.ubwc_swizzle != ADRENO740_UBWC_SWIZZLE)
+                || dev_info.highest_bank_bit != ADRENO740_HIGHEST_BANK_BIT
+                || dev_info.macrotile_mode != ADRENO740_MACROTILE_MODE)
+        {
+            return Err(XnuAdrenoError::AbiMismatch(
+                "A732/A735 GMEM or UBWC geometry differs from the PM4 profile",
+            ));
         }
 
         let iova_alloc = IovaAllocator::new(dev_info.va_start, dev_info.va_size)?;
@@ -8729,6 +8745,44 @@ mod tests {
         let leg_entry = b_leg.transport().ubwc_companions.values().next().unwrap();
         assert_eq!(leg_entry.comp_gen, 0);
         assert!(leg_entry.ready);
+    }
+
+    #[test]
+    fn a732_device_info_must_match_exact_geometry() {
+        let mut transport = MockXnuTransport::default();
+        let mut info = NativeAdrenoAbiDeviceInfo::default();
+        transport.call_tunnel(method::GET_DEVICE_INFO, &[], as_bytes_mut(&mut info)).unwrap();
+        info.chip_id = ADRENO732_CHIP_ID;
+        info.gmem_bytes = ADRENO732_GMEM_BYTES;
+        transport.device_info_override = Some(info);
+        assert_eq!(XnuAdrenoBackend::new(transport, 1).unwrap().device_info(), info);
+
+        // SM8635/SM7675 NativeAdrenoProfile ubwc_swizzle=3 must also be accepted.
+        let mut transport = MockXnuTransport::default();
+        let mut info_swiz3 = info;
+        info_swiz3.ubwc_swizzle = 3;
+        transport.device_info_override = Some(info_swiz3);
+        assert_eq!(XnuAdrenoBackend::new(transport, 1).unwrap().device_info(), info_swiz3);
+
+        // Wrong GMEM size (3 MiB instead of 1.5 MiB) must be rejected.
+        let mut transport = MockXnuTransport::default();
+        let mut bad_gmem = info;
+        bad_gmem.gmem_bytes *= 2;
+        transport.device_info_override = Some(bad_gmem);
+        assert!(matches!(
+            XnuAdrenoBackend::new(transport, 1),
+            Err(XnuAdrenoError::AbiMismatch(_))
+        ));
+
+        // Unknown chip_id must be rejected.
+        let mut transport = MockXnuTransport::default();
+        let mut bad_chip = info;
+        bad_chip.chip_id = 0x4303_0B01;
+        transport.device_info_override = Some(bad_chip);
+        assert!(matches!(
+            XnuAdrenoBackend::new(transport, 1),
+            Err(XnuAdrenoError::UnsupportedChip(0x4303_0B01))
+        ));
     }
 }
 
