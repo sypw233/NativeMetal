@@ -707,10 +707,35 @@ def run_pm4_a740_tests(repo_root: Path) -> None:
         )
 
 
+def run_air_metadata_tests(repo_root: Path) -> None:
+    air_dir = repo_root / "cpp/air-to-nir"
+    with tempfile.TemporaryDirectory() as td:
+        bin_path = Path(td) / "air_metadata_test"
+        cmd = [
+            "g++",
+            "-std=c++20",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fsanitize=address,undefined",
+            "-fno-omit-frame-pointer",
+            f"-I{air_dir / 'include'}",
+            str(air_dir / "src/mtlb_parser.cpp"),
+            str(air_dir / "src/bitcode_reader.cpp"),
+            str(air_dir / "src/air_metadata.cpp"),
+            str(air_dir / "tests/air_metadata_test.cpp"),
+            "-o",
+            str(bin_path),
+        ]
+        subprocess.run(cmd, check=True)
+        subprocess.run([str(bin_path)], check=True)
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parents[1]
     run_pm4_a740_tests(repo_root)
     run_compiler_shim_tests(repo_root)
+    run_air_metadata_tests(repo_root)
     return 0
 
 

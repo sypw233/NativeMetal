@@ -10047,7 +10047,9 @@ fn single_draw_load_store_prefers_sysmem(
     draw_count: u32,
     has_fb_fetch_barrier: bool,
 ) -> bool {
-    use native_metal_schema::{attachment_flags, ImageLayout, PixelFormat, ADRENO750_CHIP_ID};
+    use native_metal_schema::{
+        attachment_flags, ImageLayout, PixelFormat, ADRENO732_CHIP_ID, ADRENO750_CHIP_ID,
+    };
     if samples != 1 {
         return false;
     }
@@ -10056,7 +10058,7 @@ fn single_draw_load_store_prefers_sysmem(
     // StoreAction::Store, LoadAction::DontCare/Load) writes each pixel at most once.
     // Direct SYSMEM avoids N tile loops, the full-screen GMEM->DRAM resolve pass, and
     // CCU SYSMEM<->GMEM mode-switch flushes between post-processing & compute passes.
-    if (chip_id == ADRENO750_CHIP_ID || chip_id == 0x4303_0b00)
+    if (chip_id == ADRENO750_CHIP_ID || chip_id == ADRENO732_CHIP_ID)
         && draw_count == 1
         && tiles > 1
         && !has_fb_fetch_barrier
@@ -10153,7 +10155,7 @@ fn single_draw_load_store_prefers_sysmem(
             // Adreno 732 has 768 KiB SYSMEM Color CCU (1/4 of A750's 3 MiB): budget by actual
             // attachment bytes (<=256 KiB multi-tile, <=384 KiB single-tile) so BGRA8 single-tile
             // UI passes up to 98,304 px stay in SYSMEM while RGBA32F passes never overflow CCU.
-            if chip_id == 0x4303_0b00
+            if chip_id == ADRENO732_CHIP_ID
                 && (pass_bytes <= 262_144 || (tiles == 1 && pass_bytes <= 393_216))
                 && draw_count >= 1
                 && draw_count <= 4
@@ -10175,7 +10177,7 @@ fn single_draw_load_store_prefers_sysmem(
             && draw_count <= 6
         {
             return true;
-        } else if chip_id == 0x4303_0b00
+        } else if chip_id == ADRENO732_CHIP_ID
             && tiles == 1
             && pass_bytes <= 393_216
             && draw_count >= 1

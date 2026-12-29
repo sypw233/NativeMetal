@@ -171,7 +171,7 @@ unsafe impl Send for SharedStatusPagePtr {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum XnuAdrenoError {
     InvalidArgument(&'static str),
-    AbiMismatch(&'static str),
+    AbiMismatch(String),
     UnsupportedChip(u32),
     UnsupportedMethod(u32),
     InvalidBoHandle,
@@ -658,7 +658,7 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         let mut params = NativeAdrenoAbiParams::default();
         transport.call_tunnel(method::QUERY, &[], as_bytes_mut(&mut params))?;
         if params.abi_version != NATIVE_ADRENO_ABI_VERSION {
-            return Err(XnuAdrenoError::AbiMismatch("expected NativeAdrenoAbiVersion == 2"));
+            return Err(XnuAdrenoError::AbiMismatch("expected NativeAdrenoAbiVersion == 2".into()));
         }
 
         let mut dev_info = NativeAdrenoAbiDeviceInfo::default();
@@ -676,9 +676,16 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
                 || dev_info.highest_bank_bit != ADRENO740_HIGHEST_BANK_BIT
                 || dev_info.macrotile_mode != ADRENO740_MACROTILE_MODE)
         {
-            return Err(XnuAdrenoError::AbiMismatch(
-                "A732/A735 GMEM or UBWC geometry differs from the PM4 profile",
-            ));
+            return Err(XnuAdrenoError::AbiMismatch(format!(
+                "A732/A735 GMEM or UBWC geometry differs from the PM4 profile: chip_id=0x{:08x} gmem_bytes=0x{:x} gmem_base=0x{:x} ubwc_version={} ubwc_swizzle={} highest_bank_bit={} macrotile_mode={}",
+                dev_info.chip_id,
+                dev_info.gmem_bytes,
+                dev_info.gmem_base,
+                dev_info.ubwc_version,
+                dev_info.ubwc_swizzle,
+                dev_info.highest_bank_bit,
+                dev_info.macrotile_mode,
+            )));
         }
 
         let iova_alloc = IovaAllocator::new(dev_info.va_start, dev_info.va_size)?;
@@ -8769,10 +8776,14 @@ mod tests {
         let mut bad_gmem = info;
         bad_gmem.gmem_bytes *= 2;
         transport.device_info_override = Some(bad_gmem);
-        assert!(matches!(
-            XnuAdrenoBackend::new(transport, 1),
-            Err(XnuAdrenoError::AbiMismatch(_))
-        ));
+        match XnuAdrenoBackend::new(transport, 1) {
+            Err(XnuAdrenoError::AbiMismatch(msg)) => {
+                assert!(msg.contains("gmem_bytes=0x300000"), "unexpected msg: {msg}");
+                assert!(msg.contains("highest_bank_bit=16"), "unexpected msg: {msg}");
+            }
+            Err(other) => panic!("expected AbiMismatch with geometry diagnostics, got {other:?}"),
+            Ok(_) => panic!("expected AbiMismatch with geometry diagnostics, got Ok"),
+        }
 
         // Unknown chip_id must be rejected.
         let mut transport = MockXnuTransport::default();

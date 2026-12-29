@@ -1035,7 +1035,7 @@ impl XnuAdrenoTransport for MockXnuTransport {
             }
             method::BO_ALLOC => {
                 if input.len() != size_of::<NativeAdrenoAbiBoAlloc>() {
-                    return Err(XnuAdrenoError::AbiMismatch("bad BO_ALLOC size"));
+                    return Err(XnuAdrenoError::AbiMismatch("bad BO_ALLOC size".into()));
                 }
                 let mut req = NativeAdrenoAbiBoAlloc::default();
                 crate::abi::as_bytes_mut(&mut req).copy_from_slice(input);
@@ -1071,7 +1071,7 @@ impl XnuAdrenoTransport for MockXnuTransport {
             }
             method::BO_IMPORT => {
                 if input.len() != size_of::<NativeAdrenoAbiBoImport>() {
-                    return Err(XnuAdrenoError::AbiMismatch("bad BO_IMPORT size"));
+                    return Err(XnuAdrenoError::AbiMismatch("bad BO_IMPORT size".into()));
                 }
                 let mut req = NativeAdrenoAbiBoImport::default();
                 crate::abi::as_bytes_mut(&mut req).copy_from_slice(input);
@@ -1119,7 +1119,7 @@ impl XnuAdrenoTransport for MockXnuTransport {
                 const K_IORETURN_BUSY: i32 = 0xe000_02d5u32 as i32;
                 const K_IORETURN_NOT_FOUND: i32 = 0xe000_02f0u32 as i32;
                 if input.len() != size_of::<NativeAdrenoAbiMetadata>() {
-                    return Err(XnuAdrenoError::AbiMismatch("bad metadata size"));
+                    return Err(XnuAdrenoError::AbiMismatch("bad metadata size".into()));
                 }
                 let mut req = NativeAdrenoAbiMetadata {
                     handle: 0, bytes: 0, reserved: 0, text: [0; NATIVE_ADRENO_ABI_METADATA_BYTES],
@@ -1960,7 +1960,7 @@ impl XnuAdrenoTransport for MockXnuTransport {
                         }
                         req.buffer_count as usize
                     } else {
-                        return Err(XnuAdrenoError::AbiMismatch("bad SUBMIT size"));
+                        return Err(XnuAdrenoError::AbiMismatch("bad SUBMIT size".into()));
                     };
                 self.submitted_ib_count += buffer_count;
                 let f = self.next_fence;
@@ -1992,7 +1992,7 @@ impl XnuAdrenoTransport for MockXnuTransport {
                     });
                 }
                 if input.len() != size_of::<NativeAdrenoAbiSubmitManifest>() {
-                    return Err(XnuAdrenoError::AbiMismatch("bad SUBMIT_MANIFEST size"));
+                    return Err(XnuAdrenoError::AbiMismatch("bad SUBMIT_MANIFEST size".into()));
                 }
                 let mut req = NativeAdrenoAbiSubmitManifest::default();
                 crate::abi::as_bytes_mut(&mut req).copy_from_slice(input);
@@ -2204,7 +2204,7 @@ impl XnuAdrenoTransport for MockXnuTransport {
             }
             method::GET_SURFACE_GEN => {
                 if input.len() != size_of::<NativeAdrenoAbiSurfaceGenQuery>() {
-                    return Err(XnuAdrenoError::AbiMismatch("bad GET_SURFACE_GEN size"));
+                    return Err(XnuAdrenoError::AbiMismatch("bad GET_SURFACE_GEN size".into()));
                 }
                 let mut req = NativeAdrenoAbiSurfaceGenQuery::default();
                 crate::abi::as_bytes_mut(&mut req).copy_from_slice(input);

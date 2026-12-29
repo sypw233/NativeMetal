@@ -67,6 +67,66 @@ void parse_texture_type_name(const std::string &tn, AirArgMeta &arg) {
 
 AirArgMeta parse_arg_node(const AirModule &mod, const AirMetadata &node);
 
+bool is_struct_type_name(const std::string &raw) {
+    std::string s = raw;
+    auto trim = [](std::string &str) {
+        while (!str.empty() && (str.front() == ' ' || str.front() == '\t')) str.erase(str.begin());
+        while (!str.empty() && (str.back() == ' ' || str.back() == '\t')) str.pop_back();
+    };
+    trim(s);
+    static const char *const kPrefixes[] = {
+        "const ", "volatile ", "device ", "constant ", "threadgroup ", "thread ", "struct ", "class ", "metal::", "packed_",
+    };
+    bool stripped = true;
+    while (stripped) {
+        stripped = false;
+        for (const char *p : kPrefixes) {
+            const size_t pl = std::strlen(p);
+            if (s.size() > pl && s.compare(0, pl, p) == 0) {
+                s.erase(0, pl);
+                trim(s);
+                stripped = true;
+            }
+        }
+    }
+    while (!s.empty() && (s.back() == '*' || s.back() == '&' || s.back() == ' ')) {
+        s.pop_back();
+    }
+    trim(s);
+    if (s.empty()) return false;
+    if (s.find("texture") != std::string::npos || s.find("depth") != std::string::npos) return false;
+    if (s == "sampler") return false;
+    if (s.find("visible_function_table") != std::string::npos) return false;
+
+    auto match_mat = [](const std::string &n, const char *base) -> bool {
+        const size_t bl = std::strlen(base);
+        if (n.size() != bl + 3u || n.compare(0, bl, base) != 0 || n[bl + 1u] != 'x') return false;
+        const char cols = n[bl], rows = n[bl + 2u];
+        return cols >= '2' && cols <= '4' && rows >= '2' && rows <= '4';
+    };
+    if (match_mat(s, "float") || match_mat(s, "half")) return false;
+
+    auto match_vec = [](const std::string &n, const char *base) -> bool {
+        const size_t bl = std::strlen(base);
+        if (n == base) return true;
+        return n.size() == bl + 1u && n.compare(0, bl, base) == 0 && n[bl] >= '2' && n[bl] <= '4';
+    };
+    static const char *const kVecBases[] = {
+        "float", "half", "int", "uint", "short", "ushort", "char", "uchar", "bool", "long", "ulong",
+    };
+    for (const char *b : kVecBases) {
+        if (match_vec(s, b)) return false;
+    }
+    static const char *const kScalarAliases[] = {
+        "_Float16", "int32_t", "unsigned int", "uint32_t", "int16_t", "unsigned short", "uint16_t",
+        "signed char", "int8_t", "unsigned char", "uint8_t", "int64_t", "unsigned long", "uint64_t",
+    };
+    for (const char *a : kScalarAliases) {
+        if (s == a) return false;
+    }
+    return true;
+}
+
 void parse_struct_type_info(const AirModule &mod,
                             const AirMetadata &sti,
                             uint32_t base_offset,
@@ -101,33 +161,31 @@ void parse_struct_type_info(const AirModule &mod,
             f.type_name = tn;
             f.field_name = fn;
             uint64_t first_location = 0;
-            bool nested_only = false;
+            const AirMetadata *nested_md = prefix_nested;
             while (j < ops.size()) {
                 std::string tag;
                 if (!md_is_string(mod, ops[j], tag)) break;
-                if (tag == "air.struct_type_info") {
-                    if (j + 6 < ops.size()) {
-                        uint64_t nbo = 0, nbs = 0, nfl = 0;
-                        std::string ntn, nfn;
-                        if (md_is_uint(mod, ops[j + 2], nbo) &&
-                            md_is_uint(mod, ops[j + 3], nbs) &&
-                            md_is_uint(mod, ops[j + 4], nfl) &&
-                            md_is_string(mod, ops[j + 5], ntn) &&
-                            md_is_string(mod, ops[j + 6], nfn)) {
-                            break;
-                        }
-                    }
-                    if (j + 1 < ops.size()) {
-                        const AirMetadata *sub_sti = get_md(mod, ops[j + 1]);
+                if (tag == "air.struct_type_info" && j + 1 < ops.size()) {
+                    // Match air_to_nir_cabi.cpp: only treat as suffix when this field has no
+                    // prefix nested layout, its type is a struct, and the next 5-tuple is not
+                    // itself a struct field; otherwise break so the outer loop consumes it as
+                    // the next field's prefix.
+                    uint64_t nbo = 0, nbs = 0, nfl = 0;
+                    std::string next_tn, next_fn;
+                    const bool next_is_struct =
+                        (j + 6 < ops.size() &&
+                         md_is_uint(mod, ops[j + 2], nbo) &&
+                         md_is_uint(mod, ops[j + 3], nbs) &&
+                         md_is_uint(mod, ops[j + 4], nfl) &&
+                         md_is_string(mod, ops[j + 5], next_tn) &&
+                         md_is_string(mod, ops[j + 6], next_fn) &&
+                         is_struct_type_name(next_tn));
+                    if (!nested_md && is_struct_type_name(tn) && !next_is_struct) {
+                        nested_md = get_md(mod, ops[j + 1]);
                         j += 2;
-                        if (sub_sti && sub_sti->kind == MdKind::Node) {
-                            parse_struct_type_info(mod, *sub_sti, f.byte_offset, out_fields,
-                                                   depth + 1, base_location);
-                            nested_only = true;
-                        }
-                    } else {
-                        ++j;
+                        continue;
                     }
+                    break;
                 } else if (tag == "air.indirect_argument" && j + 1 < ops.size()) {
                     const AirMetadata *fmd = get_md(mod, ops[j + 1]);
                     md_is_uint(mod, ops[j + 1], first_location);
@@ -150,11 +208,11 @@ void parse_struct_type_info(const AirModule &mod,
                     ++j;
                 }
             }
-            if (prefix_nested && prefix_nested->kind == MdKind::Node) {
+            if (nested_md && nested_md->kind == MdKind::Node) {
                 if (first_location > UINT32_MAX - base_location) return;
-                parse_struct_type_info(mod, *prefix_nested, f.byte_offset, out_fields, depth + 1,
+                parse_struct_type_info(mod, *nested_md, f.byte_offset, out_fields, depth + 1,
                                        base_location + static_cast<uint32_t>(first_location));
-            } else if (!nested_only) {
+            } else {
                 if (f.location_index > UINT32_MAX - base_location) return;
                 f.location_index += base_location;
                 out_fields.push_back(std::move(f));

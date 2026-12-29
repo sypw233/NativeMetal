@@ -46123,7 +46123,8 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
     // MSAA buffer with wrong sample geometry (2x2 sample quads read as pixels). Turnip always
     // tiles MSAA color (tu_image.cc default TILE6_3), so match it here when sampleCount > 1.
     if (sampleCount > 1 && !isDepthStencil && mips == 1 && layers == 1 && is2dOrMsaa &&
-        desc.width >= 16 && desc.height >= 16 && !isBc) {
+        desc.width >= 16 && desc.height >= 16 && !isBc &&
+        !nm_v2_has_16bit_tiled63_view_hazard(desc, fmt)) {
         NmA740Tiled63Layout tiled{};
         if (nm_a740_compute_tiled63_layout((uint32_t)desc.width, (uint32_t)desc.height, fmt,
                                            (uint32_t)sampleCount, 1u, &tiled) == NM_EMIT_OK) {
@@ -46141,7 +46142,13 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
                     tiled.pixel_pitch, 0, texGpuMaskNoCpu, nullptr, &info);
             }
             if (arc == NM_V2_OK) {
-                nm_v2_resource_set_sample_count(st->_dev, info.token_id, (uint32_t)sampleCount);
+                const int32_t scRc = nm_v2_resource_set_sample_count(st->_dev, info.token_id, (uint32_t)sampleCount);
+                if (scRc != NM_V2_OK) {
+                    nm_v2_resource_destroy(st->_dev, info.token_id, info.token_generation,
+                                           info.token_kind, info.token_flags);
+                    nm_v2_log_nil_tex("newTextureWithDescriptor:", "msaa_tiled63_sample_count_err", desc, fmt, scRc, st->_dev);
+                    return nil;
+                }
                 NMV2Texture *tex = [[NMV2Texture alloc] init];
                 tex->_device = (id<MTLDevice>)self;
                 tex->_backendBox = st->_backendBox;
