@@ -1893,6 +1893,12 @@ static BOOL nm_check_publish_marker(void) {
     if (access(marker.fileSystemRepresentation, F_OK) == 0) {
         return YES;
     }
+#if !TARGET_OS_OSX
+    NSString *v2Marker = [gpuBundlesDir stringByAppendingPathComponent:@"NativeAdrenoMetalV2.publish"];
+    if (access(v2Marker.fileSystemRepresentation, F_OK) == 0) {
+        return YES;
+    }
+#endif
     // Also honor explicit env override for standalone CLI harness testing on macOS.
     const char *env = getenv("NATIVE_ADRENO_METAL_FORCE_PUBLISH");
     return (env && env[0] == '1') ? YES : NO;
@@ -14938,6 +14944,12 @@ static inline NMV2RenderPipelineState *nm_v2_as_render_pso(__unsafe_unretained i
 #endif
 - (instancetype)initWithAcceleratorPort:(io_service_t)port;
 @end
+#if !TARGET_OS_OSX
+// Compatibility principal class alias for iOS/iPadOS bundles declaring
+// NSPrincipalClass = NativeAdrenoMetalV2Device (e.g. peridot / uke addons).
+@interface NativeAdrenoMetalV2Device : NativeAdrenoMetalDevice
+@end
+#endif
 
 // ============================================================================
 // Implementations
@@ -46107,6 +46119,47 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
             }
         }
     }
+    // Adreno has no linear MSAA color layout: GMEM load/store blits interpret a TILE6_LINEAR
+    // MSAA buffer with wrong sample geometry (2x2 sample quads read as pixels). Turnip always
+    // tiles MSAA color (tu_image.cc default TILE6_3), so match it here when sampleCount > 1.
+    if (sampleCount > 1 && !isDepthStencil && mips == 1 && layers == 1 && is2dOrMsaa &&
+        desc.width >= 16 && desc.height >= 16 && !isBc) {
+        NmA740Tiled63Layout tiled{};
+        if (nm_a740_compute_tiled63_layout((uint32_t)desc.width, (uint32_t)desc.height, fmt,
+                                           (uint32_t)sampleCount, 1u, &tiled) == NM_EMIT_OK) {
+            NmV2ResourceInfo info{};
+            int32_t arc = nm_v2_resource_alloc_ex(
+                st->_dev, NM_RES_TEXTURE_2D, tiled.total_bo_bytes, 4096, fmt,
+                NM_LAYOUT_TILED_6_3, (uint32_t)desc.width, (uint32_t)desc.height,
+                tiled.pixel_pitch, 0, texGpuMaskNoCpu, nullptr, &info);
+            if (arc != NM_V2_OK) {
+                [st _reclaimGpuMemoryForAllocFailure];
+                info = NmV2ResourceInfo{};
+                arc = nm_v2_resource_alloc_ex(
+                    st->_dev, NM_RES_TEXTURE_2D, tiled.total_bo_bytes, 4096, fmt,
+                    NM_LAYOUT_TILED_6_3, (uint32_t)desc.width, (uint32_t)desc.height,
+                    tiled.pixel_pitch, 0, texGpuMaskNoCpu, nullptr, &info);
+            }
+            if (arc == NM_V2_OK) {
+                nm_v2_resource_set_sample_count(st->_dev, info.token_id, (uint32_t)sampleCount);
+                NMV2Texture *tex = [[NMV2Texture alloc] init];
+                tex->_device = (id<MTLDevice>)self;
+                tex->_backendBox = st->_backendBox;
+                tex->_res = info;
+                tex->_desc = [desc copy];
+                tex->_bytesPerRow = tiled.pixel_pitch;
+                tex->_bytesPerImage = (NSUInteger)tiled.layer_size;
+                tex->_layerSizeBytes = tiled.layer_size;
+                tex->_bufferOffset = 0;
+                tex->_nmPixelFormat = fmt;
+                tex->_layout = NM_LAYOUT_TILED_6_3;
+                tex->_hwSampleCount = (uint32_t)sampleCount;
+                nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);
+                nm_v2_log_tex_layout("st_msaa_t63", desc, fmt, NM_LAYOUT_TILED_6_3, tiled.total_bo_bytes);
+                return tex;
+            }
+        }
+    }
     const uint32_t alignedW = isBc ? (uint32_t)desc.width : (((uint32_t)desc.width + 15u) & ~15u);
     const uint32_t bh = nm_v2_block_height(fmt);
     const uint32_t rawRows = ((uint32_t)desc.height + bh - 1u) / bh;
@@ -53888,6 +53941,11 @@ static Class nm_v2_metal_device_class(void) {
     return (NativeAdrenoMetalDevice *)deviceObj;
 }
 @end
+
+#if !TARGET_OS_OSX
+@implementation NativeAdrenoMetalV2Device
+@end
+#endif
 
 #ifdef NM_V2_HOST_TEST
 // Shared texture handles resolve their device from the registry ID stored on the IOSurface among the devices
